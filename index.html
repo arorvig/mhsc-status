@@ -28,43 +28,117 @@
         // Set current year in footer
         document.getElementById('current-year').textContent = new Date().getFullYear();
 
-        // Add a cache-busting timestamp so the browser always fetches the latest status
-        fetch('status.json?t=' + new Date().getTime())
-            .then(response => response.json())
-            .then(data => {
-                const statusText = document.getElementById('status-text');
-                const container = document.getElementById('player-container');
-                
-                if (data.is_live && data.video_id) {
-                    // DEAD MAN'S SWITCH: Verify the timestamp isn't stale (> 24.5 hours)
-                    const lastUpdate = new Date(data.updated_at);
-                    const now = new Date();
-                    const diffHours = (now - lastUpdate) / (1000 * 60 * 60);
+        let currentVideoId = null;
+        let currentState = null;
+        let pollTimer = null;
 
-                    if (diffHours <= 24.5) {
-                        statusText.innerHTML = '<span class="pulse-dot"></span> LIVE NOW';
-                        statusText.className = "status-badge live";
-                        container.classList.add("live-glow");
-                        container.innerHTML = `<iframe src="https://www.youtube.com/embed/${data.video_id}?autoplay=1&mute=1" allow="autoplay; encrypted-media" allowfullscreen></iframe>`;
-                    } else {
-                        console.warn("Status is stale (>24.5h old). Applying Dead Man's Switch.");
-                        statusText.innerText = "OFFLINE";
-                        statusText.className = "status-badge offline";
-                        container.classList.remove("live-glow");
-                        container.innerHTML = `<div class="offline-msg">We are currently down for daily maintenance or experiencing technical difficulties.</div>`;
-                    }
-                } else {
+        function scheduleNextPoll(isLive) {
+            if (pollTimer) clearTimeout(pollTimer);
+            // Poll every 20s while live; poll every 10s while rotating/offline for fast auto-reconnect
+            const intervalMs = isLive ? 20000 : 10000;
+            pollTimer = setTimeout(checkStatus, intervalMs);
+        }
+
+        function renderState(mode, videoId = null) {
+            const statusText = document.getElementById('status-text');
+            const container = document.getElementById('player-container');
+
+            if (mode === 'live' && videoId) {
+                // Only rebuild iframe if we weren't already playing this exact video ID
+                if (currentState !== 'live' || currentVideoId !== videoId) {
+                    statusText.innerHTML = '<span class="pulse-dot"></span> LIVE NOW';
+                    statusText.className = "status-badge live";
+                    container.classList.add("live-glow");
+                    container.innerHTML = `<iframe src="https://www.youtube.com/embed/${videoId}?autoplay=1&mute=1" allow="autoplay; encrypted-media" allowfullscreen></iframe>`;
+                    currentVideoId = videoId;
+                    currentState = 'live';
+                }
+                return;
+            }
+
+            if (mode === 'rollover') {
+                if (currentState !== 'rollover') {
+                    statusText.innerHTML = '<span class="pulse-dot amber"></span> ROTATING STREAM';
+                    statusText.className = "status-badge rollover";
+                    container.classList.remove("live-glow");
+                    container.innerHTML = `<div class="offline-msg">Scheduled 12-hour stream rotation in progress.<br>Reconnecting automatically to the new broadcast...</div>`;
+                    currentVideoId = null;
+                    currentState = 'rollover';
+                }
+                return;
+            }
+
+            if (mode === 'stale') {
+                if (currentState !== 'stale') {
                     statusText.innerText = "OFFLINE";
                     statusText.className = "status-badge offline";
                     container.classList.remove("live-glow");
-                    container.innerHTML = `<div class="offline-msg">The stream is currently offline.</div>`;
+                    container.innerHTML = `<div class="offline-msg">We are currently down for daily maintenance or experiencing technical difficulties.</div>`;
+                    currentVideoId = null;
+                    currentState = 'stale';
                 }
-            })
-            .catch(error => {
-                const statusText = document.getElementById('status-text');
+                return;
+            }
+
+            if (mode === 'offline') {
+                if (currentState !== 'offline') {
+                    statusText.innerText = "OFFLINE";
+                    statusText.className = "status-badge offline";
+                    container.classList.remove("live-glow");
+                    container.innerHTML = `<div class="offline-msg">The stream is currently offline.<br>This page will reconnect automatically once the broadcast resumes.</div>`;
+                    currentVideoId = null;
+                    currentState = 'offline';
+                }
+                return;
+            }
+
+            if (currentState !== 'unknown') {
                 statusText.innerText = "STATUS UNKNOWN";
                 statusText.className = "status-badge offline";
-            });
+                currentState = 'unknown';
+            }
+        }
+
+        function checkStatus() {
+            // Cache-busting query string so the browser always fetches fresh status
+            fetch('status.json?t=' + Date.now(), { cache: 'no-store' })
+                .then(response => {
+                    if (!response.ok) throw new Error('HTTP ' + response.status);
+                    return response.json();
+                })
+                .then(data => {
+                    if (data.is_live && data.video_id) {
+                        // DEAD MAN'S SWITCH: Verify the timestamp isn't stale (> 24.5 hours)
+                        const lastUpdate = new Date(data.updated_at);
+                        const diffHours = (Date.now() - lastUpdate.getTime()) / (1000 * 60 * 60);
+
+                        if (diffHours <= 24.5) {
+                            renderState('live', data.video_id);
+                            scheduleNextPoll(true);
+                        } else {
+                            console.warn("Status is stale (>24.5h old). Applying Dead Man's Switch.");
+                            renderState('stale');
+                            scheduleNextPoll(false);
+                        }
+                    } else if (data.status === 'rollover') {
+                        renderState('rollover');
+                        scheduleNextPoll(false);
+                    } else {
+                        renderState('offline');
+                        scheduleNextPoll(false);
+                    }
+                })
+                .catch(error => {
+                    console.warn("Status check failed:", error);
+                    // Keep active player running if a single background poll fails transiently
+                    if (currentState === null) {
+                        renderState('unknown');
+                    }
+                    scheduleNextPoll(currentState === 'live');
+                });
+        }
+
+        checkStatus();
     </script>
 </body>
 </html>
