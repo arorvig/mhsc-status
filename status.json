@@ -1,6 +1,6 @@
 {
-  "is_live": true,
-  "status": "live",
-  "video_id": "D6vi16ogO2E",
-  "updated_at": "2027-01-01T06:59:56Z"
+  "is_live": false,
+  "status": "offline",
+  "video_id": "",
+  "updated_at": "2027-01-01T18:59:27Z"
 }
